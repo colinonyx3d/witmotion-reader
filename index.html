@@ -636,9 +636,15 @@ async function onConnectClick() {
   }
 
   const config = loadConfig();
-  const profile = config[device.id] || {};
-  const name = els.nameInput.value.trim() || profile.name || device.name || "sensor";
-  const axisSpec = els.axisInput.value.trim() || profile.axisMap || "roll,pitch,yaw";
+  const profile = config[device.id];
+  // Resolve strictly from this specific device's own saved profile (or its
+  // advertised name as a first-time default) -- NOT from whatever text is
+  // currently sitting in the inputs. That text is leftover from whichever
+  // device was connected previously, and with more than one sensor around,
+  // trusting it would silently overwrite one sensor's name/axis map with
+  // another's.
+  const name = (profile && profile.name) || device.name || "sensor";
+  const axisSpec = (profile && profile.axisMap) || "roll,pitch,yaw";
 
   let axisMap;
   try {
@@ -716,7 +722,32 @@ for (const axis of AXIS_LABELS) {
 }
 els.clearAllBtn.addEventListener("click", onClearAllZero);
 els.connectBtn.onclick = onConnectClick;
-els.nameInput.addEventListener("change", () => { els.title.textContent = els.nameInput.value.trim() || "sensor"; });
+function saveCurrentProfile() {
+  if (!state.device) return;
+  const name = els.nameInput.value.trim() || "sensor";
+  const axisSpec = els.axisInput.value.trim() || "roll,pitch,yaw";
+  let axisMap;
+  try {
+    axisMap = parseAxisMap(axisSpec);
+  } catch (err) {
+    setStatus("Invalid axis map: " + err.message);
+    return;
+  }
+  const config = loadConfig();
+  config[state.device.id] = { name, axisMap: axisSpec };
+  saveConfig(config);
+  els.title.textContent = name;
+  state.axisMap = axisMap;
+  logDebug("Profile updated: " + name + " / " + axisSpec);
+}
+
+els.nameInput.addEventListener("change", () => {
+  els.title.textContent = els.nameInput.value.trim() || "sensor";
+  if (state.isConnected) saveCurrentProfile();
+});
+els.axisInput.addEventListener("change", () => {
+  if (state.isConnected) saveCurrentProfile();
+});
 els.debugToggle.addEventListener("click", () => {
   const showing = els.debugLog.classList.toggle("visible");
   els.debugToggle.textContent = showing ? "Hide debug log" : "Show debug log";
