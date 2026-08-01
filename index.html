@@ -1,0 +1,666 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0a0e0f">
+<title>WitMotion Angle Reader</title>
+<style>
+  :root {
+    --void: #0a0e0f;
+    --panel: #12181a;
+    --panel-border: #223032;
+    --accent: #3fb8af;
+    --muted: #6b7a7d;
+    --alarm: #ff00ff;
+    --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    --font-mono: "SF Mono", "JetBrains Mono", ui-monospace, "Cascadia Code", Consolas, monospace;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    background: var(--void);
+    color: #e8eceb;
+    font-family: var(--font-ui);
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+
+  #app {
+    max-width: 480px;
+    width: 100%;
+    margin: 0 auto;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    flex: 1;
+  }
+
+  header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 4px 2px;
+  }
+
+  .led {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: var(--muted);
+    flex-shrink: 0;
+    transition: background-color 0.3s ease, box-shadow 0.3s ease;
+  }
+  .led.connected { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
+  .led.stale {
+    background: var(--alarm);
+    box-shadow: 0 0 10px var(--alarm);
+    animation: pulse 1s ease-in-out infinite;
+  }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+  @media (prefers-reduced-motion: reduce) {
+    .led.stale { animation: none; }
+  }
+
+  header h1 {
+    font-size: 1.05rem;
+    font-weight: 600;
+    margin: 0;
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--panel-border);
+    border-radius: 10px;
+    padding: 14px;
+  }
+  .card h2 {
+    font-size: 0.75rem;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--muted);
+    margin: 0 0 10px 0;
+    font-weight: 600;
+  }
+
+  label { display: block; font-size: 0.8rem; color: var(--muted); margin-bottom: 4px; }
+  input[type="text"] {
+    width: 100%;
+    background: var(--void);
+    border: 1px solid var(--panel-border);
+    color: #e8eceb;
+    border-radius: 6px;
+    padding: 10px 10px;
+    font-size: 0.95rem;
+    font-family: var(--font-mono);
+  }
+  input[type="text"]:focus {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px rgba(63, 184, 175, 0.35);
+  }
+  .field { margin-bottom: 10px; }
+  .field:last-child { margin-bottom: 0; }
+  .hint { font-size: 0.72rem; color: var(--muted); margin-top: 4px; }
+
+  .readout-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    padding: 8px 2px;
+    gap: 8px;
+  }
+  .readout-row .axis-name {
+    color: var(--muted);
+    font-size: 0.9rem;
+    flex-shrink: 0;
+    width: 3.2em;
+  }
+  .readout-row .axis-value {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-weight: 700;
+    font-size: clamp(1.6rem, 9vw, 2.6rem);
+    flex: 1;
+    text-align: right;
+    transition: color 0.2s ease;
+  }
+  .readout-row .zero-btn {
+    flex-shrink: 0;
+    margin-left: 6px;
+  }
+
+  button {
+    font-family: var(--font-ui);
+    font-size: 0.85rem;
+    font-weight: 600;
+    border-radius: 8px;
+    border: 1px solid var(--panel-border);
+    background: #1a2325;
+    color: #e8eceb;
+    padding: 10px 12px;
+    min-height: 40px;
+    cursor: pointer;
+    -webkit-appearance: none;
+  }
+  button:active { background: #223032; }
+  button:disabled { opacity: 0.35; cursor: default; }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+  .zero-btn { padding: 6px 12px; min-height: 34px; font-size: 0.78rem; }
+  .zero-btn.active { border-color: var(--accent); color: var(--accent); }
+
+  #connectBtn {
+    width: 100%;
+    min-height: 50px;
+    font-size: 1rem;
+    background: var(--accent);
+    color: #06110f;
+    border: none;
+  }
+  #connectBtn:active { background: #37a49c; }
+  #connectBtn.disconnect { background: #2a1414; color: #ff8080; border: 1px solid #4a2020; }
+
+  #clearAllBtn { width: 100%; margin-top: 8px; }
+
+  .color-row { display: flex; gap: 6px; flex-wrap: wrap; }
+  .color-swatch {
+    flex: 1;
+    min-width: 60px;
+    background: var(--void);
+    border: 2px solid var(--panel-border);
+    padding: 8px 4px;
+  }
+  .color-swatch.selected { border-color: currentColor; }
+
+  #status {
+    font-size: 0.78rem;
+    color: var(--muted);
+    text-align: center;
+    padding: 4px 0 0 0;
+  }
+
+  footer {
+    text-align: center;
+    font-size: 0.68rem;
+    color: #3a4547;
+    padding: 12px 0 4px 0;
+  }
+
+  .unsupported {
+    background: #2a1414;
+    border: 1px solid #4a2020;
+    color: #ffb0b0;
+    border-radius: 10px;
+    padding: 14px;
+    font-size: 0.85rem;
+    line-height: 1.5;
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <div class="led" id="led"></div>
+    <h1 id="sensorTitle">WitMotion Angle Reader</h1>
+  </header>
+
+  <div class="unsupported" id="unsupportedNotice" hidden>
+    This browser doesn't support Web Bluetooth. On Android, open this page in
+    <strong>Chrome</strong>. Web Bluetooth is not available in Safari on iOS
+    &mdash; this page only works on Android.
+  </div>
+
+  <div class="card">
+    <h2>Sensor</h2>
+    <div class="field">
+      <label for="nameInput">Name</label>
+      <input type="text" id="nameInput" value="sensor" autocomplete="off" autocapitalize="words">
+    </div>
+    <div class="field">
+      <label for="axisInput">Axis map</label>
+      <input type="text" id="axisInput" value="roll,pitch,yaw" autocomplete="off" autocapitalize="none" spellcheck="false">
+      <div class="hint">e.g. "pitch,roll,yaw" or "-pitch,roll,yaw" to invert</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Live Reading</h2>
+    <div class="readout-row">
+      <span class="axis-name">Roll</span>
+      <span class="axis-value" id="val-roll">--</span>
+      <button class="zero-btn" id="zero-roll" disabled>Zero</button>
+    </div>
+    <div class="readout-row">
+      <span class="axis-name">Pitch</span>
+      <span class="axis-value" id="val-pitch">--</span>
+      <button class="zero-btn" id="zero-pitch" disabled>Zero</button>
+    </div>
+    <div class="readout-row">
+      <span class="axis-name">Yaw</span>
+      <span class="axis-value" id="val-yaw">--</span>
+      <button class="zero-btn" id="zero-yaw" disabled>Zero</button>
+    </div>
+    <div class="readout-row">
+      <span class="axis-name">Temp</span>
+      <span class="axis-value" id="val-temp">--</span>
+    </div>
+    <button id="clearAllBtn" disabled>Clear All Zero</button>
+  </div>
+
+  <div class="card">
+    <h2>Color</h2>
+    <div class="color-row" id="colorRow"></div>
+  </div>
+
+  <button id="connectBtn">Connect to Sensor</button>
+  <div id="status">Idle</div>
+
+  <footer>WT9011DCL &middot; Web Bluetooth &middot; Android/Chrome only</footer>
+</div>
+
+<script>
+"use strict";
+
+/* =========================================================================
+   Core protocol logic (ported from witmotion_gui.py, tested separately
+   under Node against the same vectors as the Python test suite).
+   ========================================================================= */
+const HEADER = 0x55;
+const TYPE_MAIN = 0x61;
+const TYPE_REGISTER = 0x71;
+const TEMP_REGISTER = 0x40;
+const FRAME_LEN = 20;
+const AXIS_LABELS = ["roll", "pitch", "yaw"];
+
+function i16(bytes, offset) {
+  const value = bytes[offset] | (bytes[offset + 1] << 8);
+  return value >= 0x8000 ? value - 0x10000 : value;
+}
+
+class WitMotionParser {
+  constructor() {
+    this.buffer = [];
+    this.lastTemp = null;
+  }
+  feed(bytes) {
+    const readings = [];
+    for (let i = 0; i < bytes.length; i++) {
+      const b = bytes[i];
+      this.buffer.push(b);
+      if (this.buffer.length === 1 && this.buffer[0] !== HEADER) {
+        this.buffer.length = 0;
+        continue;
+      }
+      if (this.buffer.length === 2 && this.buffer[1] !== TYPE_MAIN && this.buffer[1] !== TYPE_REGISTER) {
+        this.buffer.shift();
+        continue;
+      }
+      if (this.buffer.length === FRAME_LEN) {
+        const frame = this.buffer;
+        this.buffer = [];
+        if (frame[1] === TYPE_MAIN) {
+          readings.push({
+            roll: (i16(frame, 14) / 32768) * 180,
+            pitch: (i16(frame, 16) / 32768) * 180,
+            yaw: (i16(frame, 18) / 32768) * 180,
+            temp: this.lastTemp,
+          });
+        } else if (frame[1] === TYPE_REGISTER && frame[2] === TEMP_REGISTER) {
+          this.lastTemp = Math.round((i16(frame, 4) / 100) * 100) / 100;
+        }
+      }
+    }
+    return readings;
+  }
+}
+
+function parseAxisMap(spec) {
+  const parts = spec.split(",").map((p) => p.trim());
+  if (parts.length !== 3) throw new Error(`axis map must have 3 comma-separated entries, got: "${spec}"`);
+  const mapping = {};
+  parts.forEach((rawPart, idx) => {
+    let sign = 1;
+    let part = rawPart;
+    if (part.startsWith("-")) { sign = -1; part = part.slice(1); }
+    else if (part.startsWith("+")) { part = part.slice(1); }
+    part = part.trim().toLowerCase();
+    if (!AXIS_LABELS.includes(part)) throw new Error(`unknown axis "${part}" in axis map (expected roll/pitch/yaw)`);
+    mapping[AXIS_LABELS[idx]] = { src: part, sign };
+  });
+  return mapping;
+}
+
+function remap(raw, axisMap) {
+  const out = {};
+  for (const outLabel of AXIS_LABELS) {
+    const { src, sign } = axisMap[outLabel];
+    out[outLabel] = sign * raw[src];
+  }
+  return out;
+}
+
+function wrapAngle(deg) {
+  return (((deg + 180) % 360) + 360) % 360 - 180;
+}
+
+function readRegisterCommand(register) {
+  return new Uint8Array([0xff, 0xaa, 0x27, register & 0xff, 0x00]);
+}
+
+/* =========================================================================
+   BLE constants (same UUIDs as the desktop app)
+   ========================================================================= */
+const SERVICE_UUID = "0000ffe5-0000-1000-8000-00805f9a34fb";
+const NOTIFY_CHAR_UUID = "0000ffe4-0000-1000-8000-00805f9a34fb";
+const WRITE_CHAR_UUID = "0000ffe9-0000-1000-8000-00805f9a34fb";
+const STALE_AFTER_MS = 1500;
+const TEXT_COLORS = {
+  White: "#ffffff",
+  Green: "#00ff66",
+  Amber: "#ffb000",
+  Cyan: "#00e5ff",
+  Red: "#ff5555",
+};
+const STALE_COLOR = "#ff00ff";
+const CONFIG_KEY = "witmotion_sensors";
+
+/* =========================================================================
+   Persistent per-sensor profiles (localStorage, keyed by device.id --
+   Web Bluetooth's stable per-origin device identifier)
+   ========================================================================= */
+function loadConfig() {
+  try {
+    return JSON.parse(localStorage.getItem(CONFIG_KEY)) || {};
+  } catch (e) {
+    return {};
+  }
+}
+function saveConfig(config) {
+  localStorage.setItem(CONFIG_KEY, JSON.stringify(config));
+}
+
+/* =========================================================================
+   App state + DOM wiring
+   ========================================================================= */
+const els = {
+  led: document.getElementById("led"),
+  title: document.getElementById("sensorTitle"),
+  nameInput: document.getElementById("nameInput"),
+  axisInput: document.getElementById("axisInput"),
+  connectBtn: document.getElementById("connectBtn"),
+  clearAllBtn: document.getElementById("clearAllBtn"),
+  status: document.getElementById("status"),
+  colorRow: document.getElementById("colorRow"),
+  unsupportedNotice: document.getElementById("unsupportedNotice"),
+  values: { roll: document.getElementById("val-roll"), pitch: document.getElementById("val-pitch"), yaw: document.getElementById("val-yaw"), temp: document.getElementById("val-temp") },
+  zeroBtns: { roll: document.getElementById("zero-roll"), pitch: document.getElementById("zero-pitch"), yaw: document.getElementById("zero-yaw") },
+};
+
+const state = {
+  device: null,
+  server: null,
+  writeChar: null,
+  parser: new WitMotionParser(),
+  axisMap: parseAxisMap("roll,pitch,yaw"),
+  isConnected: false,
+  zeroOffset: { roll: 0, pitch: 0, yaw: 0 },
+  isZeroed: { roll: false, pitch: false, yaw: false },
+  lastMapped: { roll: null, pitch: null, yaw: null },
+  lastReadingTime: null,
+  isStale: false,
+  selectedColor: "White",
+  tempPollTimer: null,
+  staleCheckTimer: null,
+};
+
+function setStatus(text) { els.status.textContent = text; }
+
+function setLed(mode) {
+  els.led.classList.remove("connected", "stale");
+  if (mode === "connected") els.led.classList.add("connected");
+  else if (mode === "stale") els.led.classList.add("stale");
+}
+
+function currentColorHex() {
+  return TEXT_COLORS[state.selectedColor] || "#ffffff";
+}
+
+function applyValueColor(hex) {
+  for (const el of Object.values(els.values)) el.style.color = hex;
+}
+
+function buildColorSwatches() {
+  els.colorRow.innerHTML = "";
+  for (const [name, hex] of Object.entries(TEXT_COLORS)) {
+    const btn = document.createElement("button");
+    btn.className = "color-swatch" + (name === state.selectedColor ? " selected" : "");
+    btn.textContent = name;
+    btn.style.color = hex;
+    btn.addEventListener("click", () => onColorButton(name));
+    els.colorRow.appendChild(btn);
+  }
+}
+
+function onColorButton(name) {
+  state.selectedColor = name;
+  for (const child of els.colorRow.children) {
+    child.classList.toggle("selected", child.textContent === name);
+  }
+  if (!state.isStale) applyValueColor(currentColorHex());
+}
+
+function setStale(stale) {
+  state.isStale = stale;
+  if (stale) {
+    applyValueColor(STALE_COLOR);
+    setLed("stale");
+    setStatus("No data received \u2014 sensor may be out of range");
+  } else {
+    applyValueColor(currentColorHex());
+    setLed(state.isConnected ? "connected" : "idle");
+    if (state.isConnected) setStatus("Connected");
+  }
+}
+
+function checkStaleness() {
+  if (!state.isConnected || state.lastReadingTime === null) return;
+  const age = Date.now() - state.lastReadingTime;
+  if (age > STALE_AFTER_MS && !state.isStale) setStale(true);
+}
+
+function onToggleZero(axis) {
+  if (state.isZeroed[axis]) {
+    state.zeroOffset[axis] = 0;
+    state.isZeroed[axis] = false;
+    els.zeroBtns[axis].textContent = "Zero";
+    els.zeroBtns[axis].classList.remove("active");
+  } else {
+    if (state.lastMapped[axis] === null) return;
+    state.zeroOffset[axis] = state.lastMapped[axis];
+    state.isZeroed[axis] = true;
+    els.zeroBtns[axis].textContent = "Clear";
+    els.zeroBtns[axis].classList.add("active");
+  }
+}
+
+function onClearAllZero() {
+  for (const axis of AXIS_LABELS) {
+    state.zeroOffset[axis] = 0;
+    state.isZeroed[axis] = false;
+    els.zeroBtns[axis].textContent = "Zero";
+    els.zeroBtns[axis].classList.remove("active");
+  }
+}
+
+function handleReading(rawReading) {
+  state.lastReadingTime = Date.now();
+  if (state.isStale) setStale(false);
+  const mapped = remap(rawReading, state.axisMap);
+  state.lastMapped = { roll: mapped.roll, pitch: mapped.pitch, yaw: mapped.yaw };
+
+  const roll = wrapAngle(mapped.roll - state.zeroOffset.roll);
+  const pitch = wrapAngle(mapped.pitch - state.zeroOffset.pitch);
+  const yaw = wrapAngle(mapped.yaw - state.zeroOffset.yaw);
+  els.values.roll.textContent = roll.toFixed(1) + "\u00b0";
+  els.values.pitch.textContent = pitch.toFixed(1) + "\u00b0";
+  els.values.yaw.textContent = yaw.toFixed(1) + "\u00b0";
+  els.values.temp.textContent = rawReading.temp !== null ? rawReading.temp.toFixed(1) + "\u00b0C" : "n/a";
+}
+
+function onNotify(event) {
+  const dv = event.target.value;
+  const bytes = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength);
+  for (const reading of state.parser.feed(bytes)) handleReading(reading);
+}
+
+function setDisconnectedUI() {
+  state.isConnected = false;
+  els.connectBtn.textContent = "Connect to Sensor";
+  els.connectBtn.classList.remove("disconnect");
+  els.connectBtn.disabled = false;
+  els.connectBtn.onclick = onConnectClick;
+  for (const axis of AXIS_LABELS) {
+    els.zeroBtns[axis].disabled = true;
+    els.zeroBtns[axis].textContent = "Zero";
+    els.zeroBtns[axis].classList.remove("active");
+    state.zeroOffset[axis] = 0;
+    state.isZeroed[axis] = false;
+  }
+  els.clearAllBtn.disabled = true;
+  state.lastMapped = { roll: null, pitch: null, yaw: null };
+  state.lastReadingTime = null;
+  state.isStale = false;
+  for (const el of Object.values(els.values)) el.textContent = "--";
+  applyValueColor(currentColorHex());
+  setLed("idle");
+
+  if (state.tempPollTimer) { clearInterval(state.tempPollTimer); state.tempPollTimer = null; }
+  if (state.staleCheckTimer) { clearInterval(state.staleCheckTimer); state.staleCheckTimer = null; }
+}
+
+function onGattDisconnected() {
+  setStatus("Disconnected");
+  setDisconnectedUI();
+}
+
+async function onConnectClick() {
+  if (!navigator.bluetooth) {
+    setStatus("Web Bluetooth not supported in this browser");
+    return;
+  }
+
+  setStatus("Requesting device\u2026");
+  els.connectBtn.disabled = true;
+
+  let device;
+  try {
+    device = await navigator.bluetooth.requestDevice({ filters: [{ services: [SERVICE_UUID] }] });
+  } catch (err) {
+    setStatus(err.name === "NotFoundError" ? "No device selected" : "Error: " + err.message);
+    els.connectBtn.disabled = false;
+    return;
+  }
+
+  const config = loadConfig();
+  const profile = config[device.id] || {};
+  const name = els.nameInput.value.trim() || profile.name || device.name || "sensor";
+  const axisSpec = els.axisInput.value.trim() || profile.axisMap || "roll,pitch,yaw";
+
+  let axisMap;
+  try {
+    axisMap = parseAxisMap(axisSpec);
+  } catch (err) {
+    setStatus("Invalid axis map: " + err.message);
+    els.connectBtn.disabled = false;
+    return;
+  }
+
+  config[device.id] = { name, axisMap: axisSpec };
+  saveConfig(config);
+  els.nameInput.value = name;
+  els.axisInput.value = axisSpec;
+  els.title.textContent = name;
+  state.axisMap = axisMap;
+
+  setStatus("Connecting\u2026");
+  device.addEventListener("gattserverdisconnected", onGattDisconnected);
+
+  try {
+    const server = await device.gatt.connect();
+    const service = await server.getPrimaryService(SERVICE_UUID);
+    const notifyChar = await service.getCharacteristic(NOTIFY_CHAR_UUID);
+    const writeChar = await service.getCharacteristic(WRITE_CHAR_UUID);
+
+    state.parser = new WitMotionParser();
+    await notifyChar.startNotifications();
+    notifyChar.addEventListener("characteristicvaluechanged", onNotify);
+
+    state.device = device;
+    state.server = server;
+    state.writeChar = writeChar;
+    state.isConnected = true;
+
+    els.connectBtn.textContent = "Disconnect";
+    els.connectBtn.classList.add("disconnect");
+    els.connectBtn.disabled = false;
+    els.connectBtn.onclick = onDisconnectClick;
+    for (const axis of AXIS_LABELS) els.zeroBtns[axis].disabled = false;
+    els.clearAllBtn.disabled = false;
+    setLed("connected");
+    setStatus("Connected");
+
+    const cmd = readRegisterCommand(TEMP_REGISTER);
+    state.tempPollTimer = setInterval(() => {
+      writeChar.writeValueWithoutResponse(cmd).catch(() => {});
+    }, 1000);
+    state.staleCheckTimer = setInterval(checkStaleness, 250);
+  } catch (err) {
+    setStatus("Error: " + err.message);
+    els.connectBtn.disabled = false;
+    try { device.gatt.disconnect(); } catch (e) {}
+  }
+}
+
+function onDisconnectClick() {
+  setStatus("Disconnecting\u2026");
+  els.connectBtn.disabled = true;
+  if (state.device && state.device.gatt.connected) {
+    state.device.gatt.disconnect(); // triggers onGattDisconnected, the single source of truth for cleanup
+  } else {
+    setDisconnectedUI();
+  }
+}
+
+for (const axis of AXIS_LABELS) {
+  els.zeroBtns[axis].addEventListener("click", () => onToggleZero(axis));
+}
+els.clearAllBtn.addEventListener("click", onClearAllZero);
+els.connectBtn.onclick = onConnectClick;
+els.nameInput.addEventListener("change", () => { els.title.textContent = els.nameInput.value.trim() || "sensor"; });
+
+buildColorSwatches();
+applyValueColor(currentColorHex());
+setLed("idle");
+
+if (!navigator.bluetooth) {
+  els.unsupportedNotice.hidden = false;
+  els.connectBtn.disabled = true;
+  els.connectBtn.textContent = "Bluetooth not supported";
+}
+</script>
+</body>
+</html>
