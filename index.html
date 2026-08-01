@@ -209,6 +209,35 @@
     font-size: 0.85rem;
     line-height: 1.5;
   }
+
+  #debugToggle {
+    background: none;
+    border: none;
+    color: var(--muted);
+    font-size: 0.72rem;
+    text-decoration: underline;
+    padding: 4px;
+    min-height: 0;
+    width: auto;
+    margin: 0 auto;
+    display: block;
+  }
+  #debugLog {
+    display: none;
+    background: #000;
+    border: 1px solid var(--panel-border);
+    border-radius: 6px;
+    padding: 8px;
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    line-height: 1.5;
+    color: #7fdbca;
+    max-height: 160px;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  #debugLog.visible { display: block; }
 </style>
 </head>
 <body>
@@ -268,6 +297,8 @@
 
   <button id="connectBtn">Connect to Sensor</button>
   <div id="status">Idle</div>
+  <button id="debugToggle" type="button">Show debug log</button>
+  <div id="debugLog"></div>
 
   <footer>WT9011DCL &middot; Web Bluetooth &middot; Android/Chrome only</footer>
 </div>
@@ -406,6 +437,8 @@ const els = {
   status: document.getElementById("status"),
   colorRow: document.getElementById("colorRow"),
   unsupportedNotice: document.getElementById("unsupportedNotice"),
+  debugLog: document.getElementById("debugLog"),
+  debugToggle: document.getElementById("debugToggle"),
   values: { roll: document.getElementById("val-roll"), pitch: document.getElementById("val-pitch"), yaw: document.getElementById("val-yaw"), temp: document.getElementById("val-temp") },
   zeroBtns: { roll: document.getElementById("zero-roll"), pitch: document.getElementById("zero-pitch"), yaw: document.getElementById("zero-yaw") },
 };
@@ -428,6 +461,13 @@ const state = {
 };
 
 function setStatus(text) { els.status.textContent = text; }
+
+function logDebug(msg) {
+  const line = new Date().toLocaleTimeString() + "  " + msg;
+  console.log("[witmotion]", msg);
+  els.debugLog.textContent = (els.debugLog.textContent + "\n" + line).split("\n").slice(-60).join("\n");
+  els.debugLog.scrollTop = els.debugLog.scrollHeight;
+}
 
 function setLed(mode) {
   els.led.classList.remove("connected", "stale");
@@ -507,6 +547,10 @@ function onClearAllZero() {
 }
 
 function handleReading(rawReading) {
+  if (!state._loggedFirstReading) {
+    state._loggedFirstReading = true;
+    logDebug("First reading decoded successfully \u2014 data is flowing");
+  }
   state.lastReadingTime = Date.now();
   if (state.isStale) setStale(false);
   const mapped = remap(rawReading, state.axisMap);
@@ -544,6 +588,7 @@ function setDisconnectedUI() {
   state.lastMapped = { roll: null, pitch: null, yaw: null };
   state.lastReadingTime = null;
   state.isStale = false;
+  state._loggedFirstReading = false;
   for (const el of Object.values(els.values)) el.textContent = "--";
   applyValueColor(currentColorHex());
   setLed("idle");
@@ -553,6 +598,7 @@ function setDisconnectedUI() {
 }
 
 function onGattDisconnected() {
+  logDebug("gattserverdisconnected event fired");
   setStatus("Disconnected");
   setDisconnectedUI();
 }
@@ -564,12 +610,26 @@ async function onConnectClick() {
   }
 
   setStatus("Requesting device\u2026");
+  logDebug("requestDevice() called");
   els.connectBtn.disabled = true;
 
   let device;
   try {
-    device = await navigator.bluetooth.requestDevice({ filters: [{ services: [SERVICE_UUID] }] });
+    device = await navigator.bluetooth.requestDevice({
+      // Match on EITHER the advertised service UUID OR a "WT" name prefix --
+      // some WitMotion firmware doesn't advertise the full 128-bit service
+      // UUID in its advertisement packet (they're expensive in the small
+      // advertising payload), so name matching is the more reliable net.
+      filters: [{ services: [SERVICE_UUID] }, { namePrefix: "WT" }],
+      // Required because the service might not have been part of a
+      // matching filter (e.g. if the namePrefix filter is what matched) --
+      // without this, accessing the service after connecting would throw
+      // a permissions error even though the device connected fine.
+      optionalServices: [SERVICE_UUID],
+    });
+    logDebug("Device selected: " + device.name + " (id " + device.id + ")");
   } catch (err) {
+    logDebug("requestDevice() failed: " + err.name + ": " + err.message);
     setStatus(err.name === "NotFoundError" ? "No device selected" : "Error: " + err.message);
     els.connectBtn.disabled = false;
     return;
@@ -600,14 +660,19 @@ async function onConnectClick() {
   device.addEventListener("gattserverdisconnected", onGattDisconnected);
 
   try {
+    logDebug("Calling device.gatt.connect()\u2026");
     const server = await device.gatt.connect();
+    logDebug("GATT connected. Looking up service " + SERVICE_UUID);
     const service = await server.getPrimaryService(SERVICE_UUID);
+    logDebug("Service found. Looking up characteristics\u2026");
     const notifyChar = await service.getCharacteristic(NOTIFY_CHAR_UUID);
     const writeChar = await service.getCharacteristic(WRITE_CHAR_UUID);
+    logDebug("Both characteristics found. Starting notifications\u2026");
 
     state.parser = new WitMotionParser();
     await notifyChar.startNotifications();
     notifyChar.addEventListener("characteristicvaluechanged", onNotify);
+    logDebug("Notifications active \u2014 waiting for data");
 
     state.device = device;
     state.server = server;
@@ -629,6 +694,7 @@ async function onConnectClick() {
     }, 1000);
     state.staleCheckTimer = setInterval(checkStaleness, 250);
   } catch (err) {
+    logDebug("Connection failed: " + err.name + ": " + err.message);
     setStatus("Error: " + err.message);
     els.connectBtn.disabled = false;
     try { device.gatt.disconnect(); } catch (e) {}
@@ -651,6 +717,10 @@ for (const axis of AXIS_LABELS) {
 els.clearAllBtn.addEventListener("click", onClearAllZero);
 els.connectBtn.onclick = onConnectClick;
 els.nameInput.addEventListener("change", () => { els.title.textContent = els.nameInput.value.trim() || "sensor"; });
+els.debugToggle.addEventListener("click", () => {
+  const showing = els.debugLog.classList.toggle("visible");
+  els.debugToggle.textContent = showing ? "Hide debug log" : "Show debug log";
+});
 
 buildColorSwatches();
 applyValueColor(currentColorHex());
