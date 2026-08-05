@@ -82,6 +82,13 @@
     white-space: nowrap;
   }
 
+  #batteryIndicator {
+    font-size: 0.85rem;
+    color: var(--muted);
+    flex-shrink: 0;
+    font-variant-numeric: tabular-nums;
+  }
+
   .card {
     background: var(--panel);
     border: 1px solid var(--panel-border);
@@ -246,6 +253,7 @@
   <header>
     <div class="led" id="led"></div>
     <h1 id="sensorTitle">WitMotion Angle Reader</h1>
+    <div id="batteryIndicator" title="Estimated from battery voltage">--</div>
   </header>
 
   <div class="unsupported" id="unsupportedNotice" hidden>
@@ -354,6 +362,29 @@ const HEADER = 0x55;
 const TYPE_MAIN = 0x61;
 const TYPE_REGISTER = 0x71;
 const TEMP_REGISTER = 0x40;
+const BATTERY_REGISTER = 0x64;
+
+// Rough single-cell Li-Po discharge curve (volts -> percent), piecewise
+// linear interpolation. This is a standard-shaped approximation, not a
+// manufacturer-calibrated curve -- treat the resulting percentage as an
+// estimate, not an authoritative reading.
+const BATTERY_CURVE = [
+  [3.30, 0], [3.50, 10], [3.61, 20], [3.69, 30], [3.73, 40],
+  [3.77, 50], [3.80, 60], [3.85, 70], [3.95, 80], [4.08, 90], [4.20, 100],
+];
+function estimateBatteryPercent(volts) {
+  if (volts <= BATTERY_CURVE[0][0]) return 0;
+  if (volts >= BATTERY_CURVE[BATTERY_CURVE.length - 1][0]) return 100;
+  for (let i = 0; i < BATTERY_CURVE.length - 1; i++) {
+    const [v0, p0] = BATTERY_CURVE[i];
+    const [v1, p1] = BATTERY_CURVE[i + 1];
+    if (volts >= v0 && volts <= v1) {
+      const t = (volts - v0) / (v1 - v0);
+      return Math.round(p0 + t * (p1 - p0));
+    }
+  }
+  return 0;
+}
 const FRAME_LEN = 20;
 const AXIS_LABELS = ["roll", "pitch", "yaw"];
 
@@ -366,6 +397,7 @@ class WitMotionParser {
   constructor() {
     this.buffer = [];
     this.lastTemp = null;
+    this.lastBatteryVolts = null;
   }
   feed(bytes) {
     const readings = [];
@@ -389,9 +421,12 @@ class WitMotionParser {
             pitch: (i16(frame, 16) / 32768) * 180,
             yaw: (i16(frame, 18) / 32768) * 180,
             temp: this.lastTemp,
+            batteryVolts: this.lastBatteryVolts,
           });
         } else if (frame[1] === TYPE_REGISTER && frame[2] === TEMP_REGISTER) {
           this.lastTemp = Math.round((i16(frame, 4) / 100) * 100) / 100;
+        } else if (frame[1] === TYPE_REGISTER && frame[2] === BATTERY_REGISTER) {
+          this.lastBatteryVolts = Math.round((i16(frame, 4) / 100) * 100) / 100;
         }
       }
     }
@@ -477,6 +512,7 @@ const els = {
   status: document.getElementById("status"),
   colorRow: document.getElementById("colorRow"),
   unsupportedNotice: document.getElementById("unsupportedNotice"),
+  batteryIndicator: document.getElementById("batteryIndicator"),
   debugLog: document.getElementById("debugLog"),
   debugToggle: document.getElementById("debugToggle"),
   values: { roll: document.getElementById("val-roll"), pitch: document.getElementById("val-pitch"), yaw: document.getElementById("val-yaw"), temp: document.getElementById("val-temp") },
@@ -497,6 +533,7 @@ const state = {
   isStale: false,
   selectedColor: "White",
   tempPollTimer: null,
+  batteryPollTimer: null,
   staleCheckTimer: null,
 };
 
@@ -603,6 +640,11 @@ function handleReading(rawReading) {
   els.values.pitch.textContent = pitch.toFixed(1) + "\u00b0";
   els.values.yaw.textContent = yaw.toFixed(1) + "\u00b0";
   els.values.temp.textContent = rawReading.temp !== null ? rawReading.temp.toFixed(1) + "\u00b0C" : "n/a";
+
+  if (rawReading.batteryVolts !== null) {
+    const pct = estimateBatteryPercent(rawReading.batteryVolts);
+    els.batteryIndicator.textContent = `~${pct}% (${rawReading.batteryVolts.toFixed(2)}V)`;
+  }
 }
 
 function onNotify(event) {
@@ -634,7 +676,9 @@ function setDisconnectedUI() {
   setLed("idle");
 
   if (state.tempPollTimer) { clearInterval(state.tempPollTimer); state.tempPollTimer = null; }
+  if (state.batteryPollTimer) { clearInterval(state.batteryPollTimer); state.batteryPollTimer = null; }
   if (state.staleCheckTimer) { clearInterval(state.staleCheckTimer); state.staleCheckTimer = null; }
+  els.batteryIndicator.textContent = "--";
 }
 
 function onGattDisconnected() {
@@ -734,10 +778,17 @@ async function onConnectClick() {
     setLed("connected");
     setStatus("Connected");
 
-    const cmd = readRegisterCommand(TEMP_REGISTER);
+    const tempCmd = readRegisterCommand(TEMP_REGISTER);
     state.tempPollTimer = setInterval(() => {
-      writeChar.writeValueWithoutResponse(cmd).catch(() => {});
+      writeChar.writeValueWithoutResponse(tempCmd).catch(() => {});
     }, 1000);
+
+    const batteryCmd = readRegisterCommand(BATTERY_REGISTER);
+    writeChar.writeValueWithoutResponse(batteryCmd).catch(() => {}); // immediate first read
+    state.batteryPollTimer = setInterval(() => {
+      writeChar.writeValueWithoutResponse(batteryCmd).catch(() => {});
+    }, 20000); // battery changes slowly -- no need to poll as often as temp
+
     state.staleCheckTimer = setInterval(checkStaleness, 250);
   } catch (err) {
     logDebug("Connection failed: " + err.name + ": " + err.message);
